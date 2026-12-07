@@ -14,9 +14,6 @@ module Database
     result_attempts
     round_types
   )
-  INDICES = [
-    "CREATE INDEX index_results_on_competition_id_person_id ON results (competition_id, person_id);",
-  ]
 
   def self.client
     Mysql2::Client.new(DATABASE_CONFIG)
