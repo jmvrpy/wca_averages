@@ -69,40 +69,64 @@ class AverageOfX < GroupedStatistic
   end
 
   def transform(query_results)
-    Events::ALL.map do |event_id, event_name|
-      results = query_results
-        .select { |result| result["event_id"] == event_id }
-        .group_by { |result| result["person_link"] }
-        .map do |person_link, attempts|
-          data = { last_x_solves: [], best_aox: SolveTime::DNF, best_aox_solves: [] }
-          attempts
-            .map { |a| a["value"] }
-            .each do |value|
-              # Here we use raw values instead of SolveTime to improve the performance.
-              data[:last_x_solves] << (value > 0 ? value : Float::INFINITY)
-              if data[:last_x_solves].length == @solve_count
-                current_aox = average(data[:last_x_solves], event_id)
-                if current_aox < data[:best_aox]
-                  data[:best_aox] = current_aox
-                  data[:best_aox_solves] = data[:last_x_solves].dup
-                end
-                data[:last_x_solves].shift
-              end
+  # Group all query results by event ONCE, rather than
+  # scanning the entire array separately for every event.
+  results_by_event = query_results.group_by { |result| result["event_id"] }
+
+  Events::ALL.map do |event_id, event_name|
+    results = (results_by_event[event_id] || [])
+      .group_by { |result| result["person_link"] }
+      .select { |person_link, attempts| attempts.length >= @solve_count }
+      .map do |person_link, attempts|
+        data = {
+          last_x_solves: [],
+          best_aox: SolveTime::DNF,
+          best_aox_solves: []
+        }
+
+        attempts.each do |attempt|
+          value = attempt["value"]
+          data[:last_x_solves] << (value > 0 ? value : Float::INFINITY)
+
+          if data[:last_x_solves].length == @solve_count
+            current_aox = average(data[:last_x_solves], event_id)
+
+            if current_aox < data[:best_aox]
+              data[:best_aox] = current_aox
+              data[:best_aox_solves] = data[:last_x_solves].dup
             end
-          [person_link, attempts.first["country"], data[:best_aox], data[:best_aox_solves]]
-        end
-        .reject { |person_link, country, best_aox, best_aox_solves| best_aox == SolveTime::DNF }
-        .sort_by! { |person_link, country, best_aox, best_aox_solves| best_aox }
-        .first(2000)
-        .map.with_index(1) do |(person_link, country, best_aox, best_aox_solves), rank|
-          solve_times = best_aox_solves.map do |solve|
-            solve == Float::INFINITY ? SolveTime::DNF : SolveTime.new(event_id, :single, solve)
+
+            data[:last_x_solves].shift
           end
-          [rank, person_link, country, best_aox.clock_format, solve_times.map(&:clock_format).join(', ')]
         end
-      [event_name, results]
-    end
+
+        [
+          person_link,
+          attempts.first["country"],
+          data[:best_aox],
+          data[:best_aox_solves]
+        ]
+      end
+      .reject { |person_link, country, best_aox, solves| best_aox == SolveTime::DNF }
+      .sort_by { |person_link, country, best_aox, solves| best_aox }
+      .first(2000)
+      .map.with_index(1) do |(person_link, country, best_aox, best_aox_solves), rank|
+        solve_times = best_aox_solves.map do |solve|
+          solve == Float::INFINITY ? SolveTime::DNF : SolveTime.new(event_id, :single, solve)
+        end
+
+        [
+          rank,
+          person_link,
+          country,
+          best_aox.clock_format,
+          solve_times.map(&:clock_format).join(', ')
+        ]
+      end
+
+    [event_name, results]
   end
+end
 
   def average(solves, event_id)
     trimmed_per_side = (solves.length * 0.05).ceil
